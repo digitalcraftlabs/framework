@@ -2,6 +2,7 @@
 
 namespace Illuminate\Tests\Integration\Cache;
 
+use BadMethodCallException;
 use Illuminate\Cache\Events\CacheEvent;
 use Illuminate\Cache\Events\CacheMissed;
 use Illuminate\Cache\Events\ForgettingKey;
@@ -10,32 +11,39 @@ use Illuminate\Cache\Events\KeyWritten;
 use Illuminate\Cache\Events\RetrievingKey;
 use Illuminate\Cache\Events\RetrievingManyKeys;
 use Illuminate\Cache\Events\WritingKey;
+use Illuminate\Contracts\Cache\Store;
 use Illuminate\Foundation\Testing\Concerns\InteractsWithRedis;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Exceptions;
 use Illuminate\Support\Facades\Redis;
+use Orchestra\Testbench\Attributes\WithConfig;
 use Orchestra\Testbench\TestCase;
+use Throwable;
 
+#[WithConfig('cache.default', 'redis')]
+#[WithConfig('cache.prefix', 'laravel_cache_')]
 class MemoizedStoreTest extends TestCase
 {
     use InteractsWithRedis;
 
+    /** {@inheritdoc} */
+    #[\Override]
     protected function setUp(): void
     {
+        $this->afterApplicationCreated(function () {
+            $this->setUpRedis();
+
+            Redis::connection(Config::get('cache.stores.redis.connection'))->flushDb();
+            Redis::connection(Config::get('cache.stores.redis.lock_connection'))->flushDb();
+        });
+
+        $this->beforeApplicationDestroyed(function () {
+            $this->tearDownRedis();
+        });
+
         parent::setUp();
-
-        $this->setUpRedis();
-
-        Config::set('cache.default', 'redis');
-        Redis::flushAll();
-    }
-
-    protected function tearDown(): void
-    {
-        parent::tearDown();
-
-        $this->tearDownRedis();
     }
 
     public function test_it_can_memoize_when_retrieving_single_value()
@@ -70,7 +78,7 @@ class MemoizedStoreTest extends TestCase
         $this->assertNull($memoized);
     }
 
-    public function test_it_can_memoize_when_retrieving_mulitple_values()
+    public function test_it_can_memoize_when_retrieving_multiple_values()
     {
         Cache::put('name.0', 'Tim', 60);
         Cache::put('name.1', 'Taylor', 60);
@@ -89,7 +97,49 @@ class MemoizedStoreTest extends TestCase
         $this->assertSame(['name.0' => 'Tim', 'name.1' => 'Taylor'], $memoized);
     }
 
-    public function test_null_values_are_memoized_when_retrieving_mulitple_values()
+    public function test_it_uses_correct_keys_for_getMultiple()
+    {
+        $data = [
+            'a' => 'string-value',
+            '1.1' => 'float-value',
+            '1' => 'integer-value-as-string',
+            2 => 'integer-value',
+        ];
+        Cache::putMany($data);
+
+        $memoValue = Cache::memo()->many(['a', '1.1', '1', 2]);
+        $cacheValue = Cache::many(['a', '1.1', '1', 2]);
+
+        $this->assertSame([
+            'a' => 'string-value',
+            '1.1' => 'float-value',
+            '1' => 'integer-value-as-string',
+            2 => 'integer-value',
+        ], $cacheValue);
+        $this->assertSame($cacheValue, $memoValue);
+
+        // ensure correct on the second memoized retrieval
+        $memoValue = Cache::memo()->many(['a', '1.1', '1', 2]);
+
+        $this->assertSame($cacheValue, $memoValue);
+    }
+
+    public function test_it_uses_correct_keys_for_getMultiple_with_empty_prefix()
+    {
+        Cache::setPrefix(null);
+
+        $data = [
+            '1' => 'one',
+            0 => 'zero',
+        ];
+        Cache::putMany($data);
+
+        $this->assertSame($data, Cache::memo()->many(array_keys($data)));
+        // ensure correct on the second memoized retrieval
+        $this->assertSame($data, Cache::memo()->many(array_keys($data)));
+    }
+
+    public function test_null_values_are_memoized_when_retrieving_multiple_values()
     {
         $live = Cache::getMultiple(['name.0', 'name.1']);
         $memoized = Cache::memo()->getMultiple(['name.0', 'name.1']);
@@ -105,7 +155,7 @@ class MemoizedStoreTest extends TestCase
         $this->assertSame($memoized, ['name.0' => null, 'name.1' => null]);
     }
 
-    public function test_it_can_retrieve_already_memoized_and_not_yet_memoized_values_when_retrieving_mulitple_values()
+    public function test_it_can_retrieve_already_memoized_and_not_yet_memoized_values_when_retrieving_multiple_values()
     {
         Cache::put('name.0', 'Tim', 60);
         Cache::put('name.1', 'Taylor', 60);
@@ -378,5 +428,99 @@ class MemoizedStoreTest extends TestCase
         $memoized = Cache::memo()->get('name');
         $this->assertSame('Taylor', $live);
         $this->assertSame('Taylor', $memoized);
+    }
+
+    public function test_it_throws_when_underlying_store_does_not_support_locks()
+    {
+        $this->freezeTime();
+        $exceptions = [];
+        Exceptions::reportable(function (Throwable $e) use (&$exceptions) {
+            $exceptions[] = $e;
+        });
+        Config::set('cache.stores.no-lock', ['driver' => 'no-lock']);
+        Cache::extend('no-lock', fn () => Cache::repository(new class implements Store
+        {
+            public function get($key)
+            {
+                return Cache::get(...func_get_args());
+            }
+
+            public function many(array $keys)
+            {
+                return Cache::many(...func_get_args());
+            }
+
+            public function put($key, $value, $seconds)
+            {
+                return Cache::put(...func_get_args());
+            }
+
+            public function putMany(array $values, $seconds)
+            {
+                return Cache::putMany(...func_get_args());
+            }
+
+            public function increment($key, $value = 1)
+            {
+                return Cache::increment(...func_get_args());
+            }
+
+            public function decrement($key, $value = 1)
+            {
+                return Cache::decrement(...func_get_args());
+            }
+
+            public function forever($key, $value)
+            {
+                return Cache::forever(...func_get_args());
+            }
+
+            public function forget($key)
+            {
+                return Cache::forget(...func_get_args());
+            }
+
+            public function flush()
+            {
+                return Cache::flush(...func_get_args());
+            }
+
+            public function getPrefix()
+            {
+                return Cache::getPrefix(...func_get_args());
+            }
+        }));
+        Cache::flexible('key', [10, 20], 'value-1');
+
+        $this->travel(11)->seconds();
+        Cache::memo('no-lock')->flexible('key', [10, 20], 'value-2');
+        defer()->invoke();
+        $value = Cache::get('key');
+
+        $this->assertCount(1, $exceptions);
+        $this->assertInstanceOf(BadMethodCallException::class, $exceptions[0]);
+        $this->assertSame('This cache store does not support locks.', $exceptions[0]->getMessage());
+    }
+
+    public function test_it_supports_with_flexible()
+    {
+        $this->freezeTime();
+        Cache::flexible('key', [10, 20], 'value-1');
+
+        $this->travel(11)->seconds();
+        Cache::memo()->flexible('key', [10, 20], 'value-2');
+        defer()->invoke();
+        $value = Cache::get('key');
+
+        $this->assertSame('value-2', $value);
+    }
+
+    public function test_it_supports_restore_lock()
+    {
+        $owner = Cache::lock('foo', 10)->owner();
+
+        $restoredLock = Cache::memo()->restoreLock('foo', $owner);
+
+        $this->assertSame($owner, $restoredLock->owner());
     }
 }

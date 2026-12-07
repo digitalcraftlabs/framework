@@ -336,6 +336,49 @@ class EloquentBelongsToManyTest extends DatabaseTestCase
         $this->assertCount(0, $post->tags);
     }
 
+    public function testDetachMethodWithCustomPivot()
+    {
+        $post = Post::create(['title' => Str::random()]);
+
+        $tag = Tag::create(['name' => Str::random()]);
+        $tag2 = Tag::create(['name' => Str::random()]);
+        $tag3 = Tag::create(['name' => Str::random()]);
+        $tag4 = Tag::create(['name' => Str::random()]);
+        $tag5 = Tag::create(['name' => Str::random()]);
+        Tag::create(['name' => Str::random()]);
+        Tag::create(['name' => Str::random()]);
+
+        $post->tagsWithCustomPivot()->attach(Tag::all());
+
+        $this->assertEquals(Tag::pluck('name'), $post->tags->pluck('name'));
+
+        $post->tagsWithCustomPivot()->detach($tag->id);
+        $post->load('tagsWithCustomPivot');
+        $this->assertEquals(
+            Tag::whereNotIn('id', [$tag->id])->pluck('name'),
+            $post->tagsWithCustomPivot->pluck('name')
+        );
+
+        $post->tagsWithCustomPivot()->detach([$tag2->id, $tag3->id]);
+        $post->load('tagsWithCustomPivot');
+        $this->assertEquals(
+            Tag::whereNotIn('id', [$tag->id, $tag2->id, $tag3->id])->pluck('name'),
+            $post->tagsWithCustomPivot->pluck('name')
+        );
+
+        $post->tagsWithCustomPivot()->detach(new Collection([$tag4, $tag5]));
+        $post->load('tagsWithCustomPivot');
+        $this->assertEquals(
+            Tag::whereNotIn('id', [$tag->id, $tag2->id, $tag3->id, $tag4->id, $tag5->id])->pluck('name'),
+            $post->tagsWithCustomPivot->pluck('name')
+        );
+
+        $this->assertCount(2, $post->tagsWithCustomPivot);
+        $post->tagsWithCustomPivot()->detach();
+        $post->load('tagsWithCustomPivot');
+        $this->assertCount(0, $post->tagsWithCustomPivot);
+    }
+
     public function testFirstMethod()
     {
         $post = Post::create(['title' => Str::random()]);
@@ -864,6 +907,27 @@ class EloquentBelongsToManyTest extends DatabaseTestCase
             Tag::whereIn('id', [$tag->id, $tag2->id])->pluck('name'),
             $post->load('tags')->tags->pluck('name')
         );
+    }
+
+    public function testSyncMethodWithEmptyValueDoesNotQueryWhenDetachingDisabled()
+    {
+        $post = Post::create(['title' => Str::random()]);
+
+        DB::enableQueryLog();
+
+        foreach ([collect(), [], null] as $value) {
+            $result = $post->tags()->sync($value, false);
+
+            $this->assertEquals([
+                'attached' => [],
+                'detached' => [],
+                'updated' => [],
+            ], $result);
+        }
+
+        $this->assertEmpty(DB::getQueryLog());
+
+        DB::disableQueryLog();
     }
 
     public function testToggleMethod()

@@ -11,12 +11,13 @@ use Illuminate\Support\Traits\Conditionable;
 use Illuminate\Support\Traits\Dumpable;
 use Illuminate\Support\Traits\Macroable;
 use Illuminate\Support\Traits\Tappable;
+use JsonSerializable;
 use League\Uri\Contracts\UriInterface;
 use League\Uri\Uri as LeagueUri;
 use SensitiveParameter;
 use Stringable;
 
-class Uri implements Htmlable, Responsable, Stringable
+class Uri implements Htmlable, JsonSerializable, Responsable, Stringable
 {
     use Conditionable, Dumpable, Macroable, Tappable;
 
@@ -35,7 +36,27 @@ class Uri implements Htmlable, Responsable, Stringable
      */
     public function __construct(UriInterface|Stringable|string $uri = '')
     {
-        $this->uri = $uri instanceof UriInterface ? $uri : LeagueUri::new((string) $uri);
+        $this->uri = $uri instanceof UriInterface ? $uri : LeagueUri::new(static::normalizeAuthorityBackslashes((string) $uri));
+    }
+
+    /**
+     * Convert backslashes delimiting the URI authority into forward slashes, as browsers do.
+     */
+    protected static function normalizeAuthorityBackslashes(string $uri): string
+    {
+        if (! str_contains($uri, '\\')) {
+            return $uri;
+        }
+
+        return preg_replace_callback(
+            '/^((?:https?|wss?|ftp):)([\/\\\\]+)([^\/\\\\?#]*)(\\\\?)/i',
+            fn ($matches) => $matches[1]
+                .(str_contains($matches[2], '\\') ? '//' : $matches[2])
+                .$matches[3]
+                .($matches[4] === '' ? '' : '/'),
+            $uri,
+            1,
+        );
     }
 
     /**
@@ -115,6 +136,14 @@ class Uri implements Htmlable, Responsable, Stringable
     }
 
     /**
+     * Get the URI's authority.
+     */
+    public function authority(): ?string
+    {
+        return $this->uri->getAuthority();
+    }
+
+    /**
      * Get the URI's scheme.
      */
     public function scheme(): ?string
@@ -160,8 +189,10 @@ class Uri implements Htmlable, Responsable, Stringable
      * Get the URI's path.
      *
      * Empty or missing paths are returned as a single "/".
+     *
+     * @return non-empty-string
      */
-    public function path(): ?string
+    public function path(): string
     {
         $path = trim((string) $this->uri->getPath(), '/');
 
@@ -332,7 +363,17 @@ class Uri implements Htmlable, Responsable, Stringable
     }
 
     /**
-     * Create an HTTP response that represents the object.
+     * Get the URI as a Stringable instance.
+     *
+     * @return \Illuminate\Support\Stringable
+     */
+    public function toStringable()
+    {
+        return Str::of($this->value());
+    }
+
+    /**
+     * Create an HTTP response that represents the URI object.
      *
      * @param  \Illuminate\Http\Request  $request
      * @return \Symfony\Component\HttpFoundation\Response
@@ -343,7 +384,7 @@ class Uri implements Htmlable, Responsable, Stringable
     }
 
     /**
-     * Get content as a string of HTML.
+     * Get the URI as a string of HTML.
      *
      * @return string
      */
@@ -407,6 +448,16 @@ class Uri implements Htmlable, Responsable, Stringable
     public function getUri(): UriInterface
     {
         return $this->uri;
+    }
+
+    /**
+     * Convert the object into a value that is JSON serializable.
+     *
+     * @return string
+     */
+    public function jsonSerialize(): string
+    {
+        return $this->value();
     }
 
     /**

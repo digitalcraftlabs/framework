@@ -106,40 +106,29 @@ class DatabaseTransactionsTest extends DatabaseTestCase
         $this->assertFalse($thirdObject->ran);
     }
 
-    public function testOnErrorCallbackIsCalled()
+    public function testAfterRollbackCallbacksAreExecuted()
     {
-        $executed = false;
-        try {
-            DB::transaction(function () {
-                throw new \Exception;
-            }, 1, function () use (&$executed) {
-                $executed = true;
-            });
-        } catch (\Throwable) {
-            // Ignore the exception
-        }
-
-        $this->assertTrue($executed);
-    }
-
-    public function testOnErrorCallbackIsCalledWithDeadlockRetry()
-    {
-        $executed = false;
-        $attempts = 0;
+        $afterCommitRan = false;
+        $afterRollbackRan = false;
 
         try {
-            DB::transaction(function () use (&$attempts) {
-                $attempts += 1;
-                throw new \Exception('has been chosen as the deadlock victim');
-            }, 3, function () use (&$executed) {
-                $executed = true;
+            DB::transaction(function () use (&$afterCommitRan, &$afterRollbackRan) {
+                DB::afterCommit(function () use (&$afterCommitRan) {
+                    $afterCommitRan = true;
+                });
+
+                DB::afterRollBack(function () use (&$afterRollbackRan) {
+                    $afterRollbackRan = true;
+                });
+
+                throw new \RuntimeException('rollback');
             });
-        } catch (\Throwable) {
-            // Ignore the exception
+        } catch (\RuntimeException) {
+            // Ignore the expected rollback exception.
         }
 
-        $this->assertSame(3, $attempts);
-        $this->assertTrue($executed);
+        $this->assertFalse($afterCommitRan);
+        $this->assertTrue($afterRollbackRan);
     }
 }
 

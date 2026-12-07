@@ -2,11 +2,24 @@
 
 namespace Illuminate\Tests\Support;
 
+use Illuminate\Contracts\Routing\UrlGenerator;
 use Illuminate\Support\Uri;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 class SupportUriTest extends TestCase
 {
+    public function test_can_build_special_urls()
+    {
+        Uri::setUrlGeneratorResolver(fn () => new CustomUrlGeneratorResolver);
+
+        $this->assertEquals('https://laravel.com/to', Uri::to('')->value());
+        $this->assertEquals('https://laravel.com/route', Uri::route('')->value());
+        $this->assertEquals('https://laravel.com/signed-route', Uri::signedRoute('')->value());
+        $this->assertEquals('https://laravel.com/signed-route', Uri::temporarySignedRoute('', '')->value());
+        $this->assertEquals('https://laravel.com/action', Uri::action('')->value());
+    }
+
     public function test_basic_uri_interactions()
     {
         $uri = Uri::of($originalUri = 'https://laravel.com/docs/installation');
@@ -30,6 +43,7 @@ class SupportUriTest extends TestCase
         $this->assertEquals('hello', $uri->fragment());
         $this->assertEquals(['version' => 1], $uri->query()->all());
         $this->assertEquals(1, $uri->query()->integer('version'));
+        $this->assertEquals('taylor:password@laravel.com', $uri->authority());
     }
 
     public function test_complicated_query_string_parsing()
@@ -230,5 +244,107 @@ class SupportUriTest extends TestCase
         $uri = new Uri('https://laravel.com/');
 
         $this->assertSame('https://laravel.com/foobar', (string) $uri->myMacro());
+    }
+
+    #[DataProvider('authorityBackslashProvider')]
+    public function test_backslashes_delimiting_the_authority_are_parsed_like_browsers(string $uri, string $host, string $value)
+    {
+        $uri = Uri::of($uri);
+
+        $this->assertSame($host, $uri->host());
+        $this->assertSame($value, $uri->value());
+    }
+
+    public static function authorityBackslashProvider(): array
+    {
+        return [
+            'backslash before userinfo delimiter' => ['https://evil.com\@laravel.com', 'evil.com', 'https://evil.com/@laravel.com'],
+            'uppercase scheme' => ['HTTPS://evil.com\@laravel.com', 'evil.com', 'https://evil.com/@laravel.com'],
+            'backslash after host' => ['https://laravel.com\docs', 'laravel.com', 'https://laravel.com/docs'],
+            'backslash after port' => ['https://laravel.com:8080\@evil.com', 'laravel.com', 'https://laravel.com:8080/@evil.com'],
+            'backslashes after scheme' => ['https:\\\\evil.com', 'evil.com', 'https://evil.com'],
+            'single backslash after scheme' => ['https:\evil.com', 'evil.com', 'https://evil.com'],
+            'mixed slashes after scheme' => ['http:/\evil.com/docs', 'evil.com', 'http://evil.com/docs'],
+            'websocket scheme' => ['wss://evil.com\@laravel.com', 'evil.com', 'wss://evil.com/@laravel.com'],
+            'ftp scheme' => ['ftp://evil.com\@laravel.com', 'evil.com', 'ftp://evil.com/@laravel.com'],
+        ];
+    }
+
+    public function test_backslashes_outside_the_authority_are_not_normalized()
+    {
+        $this->assertSame('https://laravel.com/a%5Cb?x=%5C#%5C', Uri::of('https://laravel.com/a\b?x=\#\\')->value());
+        $this->assertSame('laravel.com', Uri::of('https://laravel.com?x=\@evil.com')->host());
+        $this->assertSame('laravel.com', Uri::of('https://laravel.com#\@evil.com')->host());
+    }
+
+    public function test_backslashes_in_non_special_scheme_authority_are_not_normalized()
+    {
+        $uri = Uri::of('foo://evil.com\@laravel.com');
+
+        $this->assertSame('laravel.com', $uri->host());
+        $this->assertSame('foo://evil.com%5C@laravel.com', $uri->value());
+    }
+}
+
+class CustomUrlGeneratorResolver implements UrlGenerator
+{
+    public function current()
+    {
+        return 'https://laravel.com/current';
+    }
+
+    public function previous($fallback = false)
+    {
+        return 'https://laravel.com/previous';
+    }
+
+    public function to($path, $extra = [], $secure = null)
+    {
+        return 'https://laravel.com/to';
+    }
+
+    public function secure($path, $parameters = [])
+    {
+        return 'https://laravel.com/secure';
+    }
+
+    public function asset($path, $secure = null)
+    {
+        return 'https://laravel.com/asset';
+    }
+
+    public function route($name, $parameters = [], $absolute = true)
+    {
+        return 'https://laravel.com/route';
+    }
+
+    public function signedRoute($name, $parameters = [], $expiration = null, $absolute = true)
+    {
+        return 'https://laravel.com/signed-route';
+    }
+
+    public function temporarySignedRoute($name, $expiration, $parameters = [], $absolute = true)
+    {
+        return 'https://laravel.com/temporary-signed-route';
+    }
+
+    public function query($path, $query = [], $extra = [], $secure = null)
+    {
+        return 'https://laravel.com/query';
+    }
+
+    public function action($action, $parameters = [], $absolute = true)
+    {
+        return 'https://laravel.com/action';
+    }
+
+    public function getRootControllerNamespace()
+    {
+        return 'App\\Http\\Controllers';
+    }
+
+    public function setRootControllerNamespace($rootNamespace)
+    {
+        return $this;
     }
 }

@@ -2,6 +2,8 @@
 
 namespace Illuminate\Tests\Http;
 
+use Carbon\CarbonInterval;
+use Carbon\Unit;
 use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Routing\Route;
@@ -25,11 +27,6 @@ include_once 'Enums.php';
 
 class HttpRequestTest extends TestCase
 {
-    protected function tearDown(): void
-    {
-        m::close();
-    }
-
     public function testInstanceMethod()
     {
         $request = Request::create('');
@@ -155,6 +152,30 @@ class HttpRequestTest extends TestCase
 
         $request = Request::create('https://foo.com');
         $this->assertSame('https://foo.com/?key=value%20with%20spaces', $request->fullUrlWithQuery(['key' => 'value with spaces']));
+    }
+
+    public function testFullUrlWithoutQueryMethod()
+    {
+        $request = Request::create('http://foo.com/foo/bar?name=taylor&age=30');
+        $this->assertSame('http://foo.com/foo/bar?age=30', $request->fullUrlWithoutQuery('name'));
+
+        $request = Request::create('http://foo.com/foo/bar?name=taylor&age=30');
+        $this->assertSame('http://foo.com/foo/bar?age=30', $request->fullUrlWithoutQuery(['name']));
+
+        $request = Request::create('http://foo.com/foo/bar?name=taylor&age=30&city=nyc');
+        $this->assertSame('http://foo.com/foo/bar?city=nyc', $request->fullUrlWithoutQuery(['name', 'age']));
+
+        $request = Request::create('http://foo.com/foo/bar?name=taylor');
+        $this->assertSame('http://foo.com/foo/bar', $request->fullUrlWithoutQuery('name'));
+
+        $request = Request::create('http://foo.com/foo/bar');
+        $this->assertSame('http://foo.com/foo/bar', $request->fullUrlWithoutQuery('name'));
+
+        $request = Request::create('https://foo.com?a=b&c=d');
+        $this->assertSame('https://foo.com/?c=d', $request->fullUrlWithoutQuery('a'));
+
+        $request = Request::create('https://foo.com/?name=taylor&age=30');
+        $this->assertSame('https://foo.com/?age=30', $request->fullUrlWithoutQuery('name'));
     }
 
     public function testIsMethod()
@@ -591,6 +612,20 @@ class HttpRequestTest extends TestCase
         $this->assertInstanceOf(SymfonyUploadedFile::class, $request['file']);
     }
 
+    public function testFluentMethod()
+    {
+        $request = Request::create('/', 'GET', [
+            'user' => [
+                'name' => 'Michael',
+                'role' => 'admin',
+            ],
+            'users' => null,
+        ]);
+        $this->assertSame(['name' => 'Michael', 'role' => 'admin'], $request->fluent('user')->toArray());
+        $this->assertSame([], $request->fluent('users')->toArray());
+        $this->assertSame([], $request->fluent('not_found')->toArray());
+    }
+
     public function testStringMethod()
     {
         $request = Request::create('/', 'GET', [
@@ -782,6 +817,47 @@ class HttpRequestTest extends TestCase
         $request->date('date', 'invalid_format');
     }
 
+    public function testIntervalMethod()
+    {
+        $request = Request::create('/', 'GET', [
+            'as_null' => null,
+            'as_empty' => '',
+            'as_iso' => 'P1Y2M3DT4H5M6S',
+            'as_human' => '2 hours 30 minutes',
+            'as_seconds' => '90',
+            'as_minutes' => '45',
+        ]);
+
+        $this->assertNull($request->interval('as_null'));
+        $this->assertNull($request->interval('as_empty'));
+        $this->assertNull($request->interval('doesnt_exist'));
+
+        $interval = $request->interval('as_iso');
+        $this->assertInstanceOf(CarbonInterval::class, $interval);
+        $this->assertSame(1, $interval->years);
+        $this->assertSame(2, $interval->months);
+        $this->assertSame(3, $interval->dayz);
+        $this->assertSame(4, $interval->hours);
+        $this->assertSame(5, $interval->minutes);
+        $this->assertSame(6, $interval->seconds);
+
+        $interval = $request->interval('as_human');
+        $this->assertInstanceOf(CarbonInterval::class, $interval);
+        $this->assertSame(2, $interval->hours);
+        $this->assertSame(30, $interval->minutes);
+
+        $interval = $request->interval('as_seconds', 'second');
+        $this->assertInstanceOf(CarbonInterval::class, $interval);
+        $this->assertSame(90, $interval->seconds);
+
+        $this->assertSame(90, $request->interval('as_seconds', 'minute')->minutes);
+        $this->assertSame(90, $request->interval('as_seconds', 'hour')->hours);
+        $this->assertSame(90, $request->interval('as_seconds', 'day')->dayz);
+
+        $this->assertSame(45, $request->interval('as_minutes', Unit::Minute)->minutes);
+        $this->assertSame(45, $request->interval('as_minutes', Unit::Second)->seconds);
+    }
+
     public function testEnumMethod()
     {
         $request = Request::create('/', 'GET', [
@@ -803,6 +879,9 @@ class HttpRequestTest extends TestCase
         ]);
 
         $this->assertNull($request->enum('doesnt_exist', TestEnumBacked::class));
+
+        $this->assertEquals(TestEnumBacked::test, $request->enum('invalid_enum_value', TestEnumBacked::class, TestEnumBacked::test));
+        $this->assertEquals(TestEnumBacked::test, $request->enum('missing_key', TestEnumBacked::class, TestEnumBacked::test));
 
         $this->assertEquals(TestEnumBacked::test, $request->enum('valid_enum_value', TestEnumBacked::class));
 
@@ -1199,6 +1278,22 @@ class HttpRequestTest extends TestCase
         $this->assertEquals(['foo' => ['bar' => 'baz', 'photo' => $file], 'boom' => 'breeze'], $request->all());
     }
 
+    public function testAllInputPreservesInputKeyOrderWhenFilesAreMerged()
+    {
+        $file = new SymfonyUploadedFile(__FILE__, 'photo.jpg');
+        $request = Request::create('/', 'POST', [
+            'items' => [0 => ['name' => 'first'], 1 => ['name' => 'second']],
+        ], [], [
+            'items' => [1 => ['photo' => $file]],
+        ]);
+
+        $items = $request->all()['items'];
+
+        $this->assertSame([0, 1], array_keys($items));
+        $this->assertSame('second', $items[1]['name']);
+        $this->assertInstanceOf(UploadedFile::class, $items[1]['photo']);
+    }
+
     public function testAllInputReturnsInputAfterReplace()
     {
         $request = Request::create('/?boom=breeze', 'GET', ['foo' => ['bar' => 'baz']]);
@@ -1215,6 +1310,81 @@ class HttpRequestTest extends TestCase
         $request2 = Request::create('/', 'POST', [1 => 'A', 2 => 'B', 3 => 'C']);
         $request2->replace([1 => 'A', 2 => 'B', 3 => 'C']);
         $this->assertEquals([1 => 'A', 2 => 'B', 3 => 'C'], $request2->all());
+    }
+
+    public function testAllInputAllowsEmptyInputValueToBeReplacedByFile()
+    {
+        $file = new SymfonyUploadedFile(__FILE__, 'avatar.jpg');
+        $request = Request::create('/', 'POST', ['avatar' => ''], [], ['avatar' => $file]);
+
+        $result = $request->all();
+
+        $this->assertInstanceOf(UploadedFile::class, $result['avatar']);
+        $this->assertSame('avatar.jpg', $result['avatar']->getClientOriginalName());
+    }
+
+    public function testAllInputAllowsNullInputValueToBeReplacedByFile()
+    {
+        $file = new SymfonyUploadedFile(__FILE__, 'avatar.jpg');
+        $request = Request::create('/', 'POST', ['avatar' => null], [], ['avatar' => $file]);
+
+        $result = $request->all();
+
+        $this->assertInstanceOf(UploadedFile::class, $result['avatar']);
+    }
+
+    public function testAllInputAllowsEmptyArrayToBeReplacedByFile()
+    {
+        $file = new SymfonyUploadedFile(__FILE__, 'avatar.jpg');
+        $request = Request::create('/', 'POST', ['avatar' => []], [], ['avatar' => $file]);
+
+        $result = $request->all();
+
+        $this->assertInstanceOf(UploadedFile::class, $result['avatar']);
+    }
+
+    public function testAllInputPreservesNonEmptyInputValueOverFile()
+    {
+        $file = new SymfonyUploadedFile(__FILE__, 'avatar.jpg');
+        $request = Request::create('/', 'POST', ['avatar' => 'kept-value'], [], ['avatar' => $file]);
+
+        $result = $request->all();
+
+        $this->assertSame('kept-value', $result['avatar']);
+        $this->assertInstanceOf(UploadedFile::class, $request->file('avatar'));
+    }
+
+    public function testAllInputAllowsEmptyNestedInputToBeReplacedByFile()
+    {
+        $file = new SymfonyUploadedFile(__FILE__, 'photo.jpg');
+        $request = Request::create('/', 'POST', [
+            'profile' => ['avatar' => ''],
+        ], [], [
+            'profile' => ['avatar' => $file],
+        ]);
+
+        $result = $request->all();
+
+        $this->assertInstanceOf(UploadedFile::class, $result['profile']['avatar']);
+        $this->assertSame('photo.jpg', $result['profile']['avatar']->getClientOriginalName());
+    }
+
+    public function testAllInputPreservesNonEmptyNestedInputOverFile()
+    {
+        $file = new SymfonyUploadedFile(__FILE__, 'photo.jpg');
+        $file2 = new SymfonyUploadedFile(__FILE__, 'bio.txt');
+        $request = Request::create('/', 'POST', [
+            'profile' => ['name' => 'Taylor', 'avatar' => ''],
+        ], [], [
+            'profile' => ['avatar' => $file, 'bio' => $file2],
+        ]);
+
+        $result = $request->all();
+
+        $this->assertSame('Taylor', $result['profile']['name']);
+        $this->assertInstanceOf(UploadedFile::class, $result['profile']['avatar']);
+        // The 'bio' key doesn't have a collision, so it should be from files
+        $this->assertInstanceOf(UploadedFile::class, $result['profile']['bio']);
     }
 
     public function testInputWithEmptyFilename()
@@ -1337,6 +1507,34 @@ class HttpRequestTest extends TestCase
         $this->assertSame('foo', $request->format('foo'));
     }
 
+    public function testWantsMarkdown()
+    {
+        $request = Request::create('/', 'GET', [], [], [], ['HTTP_ACCEPT' => 'text/markdown']);
+        $this->assertTrue($request->wantsMarkdown());
+
+        $request = Request::create('/', 'GET', [], [], [], ['HTTP_ACCEPT' => 'text/markdown; charset=utf-8']);
+        $this->assertTrue($request->wantsMarkdown());
+
+        $request = Request::create('/', 'GET', [], [], [], ['HTTP_ACCEPT' => 'application/json']);
+        $this->assertFalse($request->wantsMarkdown());
+
+        $request = Request::create('/', 'GET', [], [], [], ['HTTP_ACCEPT' => 'text/html']);
+        $this->assertFalse($request->wantsMarkdown());
+    }
+
+    public function testAcceptsMarkdown()
+    {
+        $request = Request::create('/', 'GET', [], [], [], ['HTTP_ACCEPT' => 'text/markdown']);
+        $this->assertTrue($request->acceptsMarkdown());
+
+        $request = Request::create('/', 'GET', [], [], [], ['HTTP_ACCEPT' => 'text/html, text/markdown']);
+        $this->assertFalse($request->wantsMarkdown());
+        $this->assertTrue($request->acceptsMarkdown());
+
+        $request = Request::create('/', 'GET', [], [], [], ['HTTP_ACCEPT' => 'application/json']);
+        $this->assertFalse($request->acceptsMarkdown());
+    }
+
     public function testFormatReturnsAcceptsJson()
     {
         $request = Request::create('/', 'GET', [], [], [], ['HTTP_ACCEPT' => 'application/json']);
@@ -1406,6 +1604,79 @@ class HttpRequestTest extends TestCase
         $this->assertFalse($request->accepts('text/foo'));
         $this->assertTrue($request->accepts('application/json'));
         $this->assertTrue($request->accepts('application/baz+json'));
+    }
+
+    public function testWantsJsonRespectsHeaderChanges()
+    {
+        $request = Request::create('/', 'GET', [], [], [], ['HTTP_ACCEPT' => '*/*']);
+
+        $this->assertFalse($request->wantsJson());
+
+        $this->assertTrue($request->acceptsAnyContentType());
+
+        $request->headers->set('Accept', 'application/json');
+
+        $this->assertTrue($request->wantsJson(), 'wantsJson() should return true after Accept header is changed to application/json');
+    }
+
+    public function testAcceptsJsonRespectsHeaderChanges()
+    {
+        $request = Request::create('/', 'GET', [], [], [], ['HTTP_ACCEPT' => '*/*']);
+
+        $this->assertTrue($request->acceptsAnyContentType());
+
+        $request->headers->set('Accept', 'application/json');
+
+        $this->assertTrue($request->acceptsJson(), 'acceptsJson() should return true after Accept header is changed to application/json');
+    }
+
+    public function testPrefersRespectsHeaderChanges()
+    {
+        $request = Request::create('/', 'GET', [], [], [], ['HTTP_ACCEPT' => '*/*']);
+
+        $this->assertTrue($request->acceptsAnyContentType());
+
+        $request->headers->set('Accept', 'application/json');
+
+        $this->assertSame('json', $request->prefers(['html', 'json']), 'prefers() should return json after Accept header is changed to application/json');
+    }
+
+    public function testWantsJsonWorksWhenHeaderSetBeforeFirstCall()
+    {
+        $request = Request::create('/', 'GET', [], [], [], []);
+
+        $request->headers->set('Accept', 'application/json');
+
+        $this->assertTrue($request->wantsJson(), 'wantsJson() should return true when Accept header is set to application/json');
+    }
+
+    public function testCacheClearedWhenTransitioningFromUnsetToSetHeader()
+    {
+        $request = Request::create('/', 'GET', [], [], [], []);
+
+        $request->getAcceptableContentTypes();
+
+        $request->headers->set('Accept', 'application/json');
+
+        $this->assertTrue($request->wantsJson(), 'wantsJson() should return true after Accept header is set from null to application/json');
+
+        $this->assertTrue($request->acceptsJson(), 'acceptsJson() should return true after Accept header is set from null to application/json');
+    }
+
+    public function testAcceptsJsonWorksWhenHeaderChangedMultipleTimes()
+    {
+        $request = Request::create('/', 'GET', [], [], [], ['HTTP_ACCEPT' => 'text/html']);
+
+        $this->assertFalse($request->acceptsJson());
+
+        $request->headers->set('Accept', 'application/json');
+        $this->assertTrue($request->acceptsJson());
+
+        $request->headers->set('Accept', 'text/html');
+        $this->assertFalse($request->acceptsJson());
+
+        $request->headers->set('Accept', 'application/json');
+        $this->assertTrue($request->acceptsJson());
     }
 
     public function testBadAcceptHeader()
@@ -1715,5 +1986,16 @@ class HttpRequestTest extends TestCase
         Request::create('', 'GET')->json();
 
         $this->assertTrue(json_last_error() === JSON_ERROR_NONE);
+    }
+
+    public function testItClampsValues()
+    {
+        $request = Request::create('/', 'GET', ['per_page' => 100, 'float' => 9.24]);
+        $this->assertSame(100, $request->clamp('per_page', 100, 101));
+        $this->assertSame(10, $request->clamp('per_page', -10, 10));
+        $this->assertSame(25, $request->clamp('per_page_2', 25, 100, 1));
+        $this->assertSame(100, $request->clamp('per_page', 1, 250, 99));
+        $this->assertSame(22.4, $request->clamp('per_page', 1.11, 22.4, 2));
+        $this->assertSame(9.24, $request->clamp('float', 1, 10));
     }
 }

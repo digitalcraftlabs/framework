@@ -25,8 +25,9 @@ class ContextTest extends TestCase
     #[\Override]
     protected function tearDown(): void
     {
-        parent::tearDown();
         MyAddContextProcessor::$wasConstructed = false;
+
+        parent::tearDown();
     }
 
     public function test_it_can_set_values()
@@ -364,6 +365,34 @@ class ContextTest extends TestCase
         ]));
     }
 
+    public function test_it_can_exclude_subset_of_context()
+    {
+        Context::add('parent.child.1', 5);
+        Context::add('parent.child.2', 6);
+        Context::add('another', 7);
+
+        $this->assertSame([
+            'another' => 7,
+        ], Context::except([
+            'parent.child.1',
+            'parent.child.2',
+        ]));
+    }
+
+    public function test_it_can_exclude_subset_of_hidden_context()
+    {
+        Context::addHidden('parent.child.1', 5);
+        Context::addHidden('parent.child.2', 6);
+        Context::addHidden('another', 7);
+
+        $this->assertSame([
+            'another' => 7,
+        ], Context::exceptHidden([
+            'parent.child.1',
+            'parent.child.2',
+        ]));
+    }
+
     public function test_it_adds_context_to_logging()
     {
         $path = storage_path('logs/laravel.log');
@@ -633,6 +662,42 @@ class ContextTest extends TestCase
         Context::increment('foo', 2);
         Context::decrement('foo', 2);
         $this->assertSame(0, Context::get('foo'));
+    }
+
+    public function test_it_remembers_a_value()
+    {
+        $this->assertSame(1, Context::remember('int', 1));
+
+        $closureRunCount = 0;
+        $closure = function () use (&$closureRunCount) {
+            $closureRunCount++;
+
+            return 'bar';
+        };
+
+        $this->assertSame('bar', Context::remember('foo', $closure));
+        $this->assertSame('bar', Context::get('foo'));
+
+        Context::remember('foo', $closure);
+        $this->assertSame(1, $closureRunCount);
+    }
+
+    public function test_it_remembers_a_hidden_value()
+    {
+        $this->assertSame(1, Context::rememberHidden('int', 1));
+
+        $closureRunCount = 0;
+        $closure = function () use (&$closureRunCount) {
+            $closureRunCount++;
+
+            return 'bar';
+        };
+
+        $this->assertSame('bar', Context::rememberHidden('foo', $closure));
+        $this->assertSame('bar', Context::getHidden('foo'));
+
+        Context::rememberHidden('foo', $closure);
+        $this->assertSame(1, $closureRunCount);
     }
 }
 

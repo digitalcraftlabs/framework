@@ -10,16 +10,12 @@ use Illuminate\Session\Store;
 use Illuminate\Support\MessageBag;
 use Illuminate\Support\ViewErrorBag;
 use Mockery as m;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\HttpFoundation\Cookie;
 
 class HttpRedirectResponseTest extends TestCase
 {
-    protected function tearDown(): void
-    {
-        m::close();
-    }
-
     public function testHeaderOnRedirect()
     {
         $response = new RedirectResponse('foo.bar');
@@ -115,6 +111,115 @@ class HttpRedirectResponseTest extends TestCase
         $provider = m::mock(MessageProvider::class);
         $provider->shouldReceive('getMessageBag')->once()->andReturn(new MessageBag);
         $response->withErrors($provider);
+    }
+
+    public function testCanEnforceSameOriginWhenSameOrigin()
+    {
+        $response = new RedirectResponse('https://example.com/foo/bar');
+        $response->setRequest(Request::create('https://example.com/baz/buzz'));
+        $response->enforceSameOrigin('fallback');
+
+        $this->assertSame('https://example.com/foo/bar', $response->getTargetUrl());
+    }
+
+    public function testCanEnforceSameOriginWhenSameOriginAndCustomPort()
+    {
+        $response = new RedirectResponse('https://example.com:1/foo/bar');
+        $response->setRequest(Request::create('https://example.com:1/baz/buzz'));
+        $response->enforceSameOrigin('fallback');
+
+        $this->assertSame('https://example.com:1/foo/bar', $response->getTargetUrl());
+    }
+
+    public function testCanEnforceSameOriginWhenNotSameScheme()
+    {
+        $response = new RedirectResponse('https://example.com/foo/bar');
+        $response->setRequest(Request::create('http://example.com/baz/buzz'));
+        $response->enforceSameOrigin('fallback');
+
+        $this->assertSame('fallback', $response->getTargetUrl());
+    }
+
+    public function testCanEnforceSameOriginWhenNotSameHostname()
+    {
+        $response = new RedirectResponse('https://example.com/foo/bar');
+        $response->setRequest(Request::create('https://example2.com/baz/buzz'));
+        $response->enforceSameOrigin('fallback');
+
+        $this->assertSame('fallback', $response->getTargetUrl());
+    }
+
+    public function testCanEnforceSameOriginWhenNotSamePort()
+    {
+        $response = new RedirectResponse('https://example.com:1/foo/bar');
+        $response->setRequest(Request::create('https://example.com:2/baz/buzz'));
+        $response->enforceSameOrigin('fallback');
+
+        $this->assertSame('fallback', $response->getTargetUrl());
+    }
+
+    public function testCanEnforceSameOriginWhenNotSameSchemeAndSchemeValidationIsDisabled()
+    {
+        $response = new RedirectResponse('https://example.com/foo/bar');
+        $response->setRequest(Request::create('http://example.com/baz/buzz'));
+        $response->enforceSameOrigin('fallback', validateScheme: false);
+
+        $this->assertSame('https://example.com/foo/bar', $response->getTargetUrl());
+    }
+
+    public function testCanEnforceSameOriginWhenNotSamePortAndPortValidationIsDisabled()
+    {
+        $response = new RedirectResponse('https://example.com:1/foo/bar');
+        $response->setRequest(Request::create('https://example.com:2/baz/buzz'));
+        $response->enforceSameOrigin('fallback', validatePort: false);
+
+        $this->assertSame('https://example.com:1/foo/bar', $response->getTargetUrl());
+    }
+
+    #[DataProvider('ambiguousTargetUrlProvider')]
+    public function testEnforceSameOriginRejectsTargetsBrowsersMayResolveToAnotherHost(string $url)
+    {
+        $response = new RedirectResponse('https://example.com');
+        $response->setTargetUrl($url);
+        $response->setRequest(Request::create('https://example.com/baz/buzz'));
+        $response->enforceSameOrigin('fallback');
+
+        $this->assertSame('fallback', $response->getTargetUrl());
+        $this->assertSame('fallback', $response->headers->get('Location'));
+    }
+
+    public static function ambiguousTargetUrlProvider(): array
+    {
+        return [
+            'backslash in userinfo' => ['https://evil.com\@example.com'],
+            'backslash in path' => ['https://example.com/foo\bar'],
+            'backslashes after scheme' => ['https:\\\\evil.com'],
+            'leading backslashes' => ['\\\\evil.com'],
+            'slash backslash' => ['/\evil.com'],
+            'tab in authority' => ["https://evil.com\t@example.com"],
+            'newline in authority' => ["https://evil.com\n@example.com"],
+            'leading whitespace' => [' https://example.com'],
+            'null byte' => ["https://evil.com\0@example.com"],
+        ];
+    }
+
+    public function testEnforceSameOriginAllowsPercentEncodedBackslash()
+    {
+        $response = new RedirectResponse('https://evil.com%5C@example.com/foo');
+        $response->setRequest(Request::create('https://example.com/baz/buzz'));
+        $response->enforceSameOrigin('fallback');
+
+        $this->assertSame('https://evil.com%5C@example.com/foo', $response->getTargetUrl());
+    }
+
+    public function testEnforceSameOriginFallsBackWhenTargetCannotBeParsed()
+    {
+        $response = new RedirectResponse('https://example.com');
+        $response->setTargetUrl('https://[invalid');
+        $response->setRequest(Request::create('https://example.com/baz/buzz'));
+        $response->enforceSameOrigin('fallback');
+
+        $this->assertSame('fallback', $response->getTargetUrl());
     }
 
     public function testSettersGettersOnRequest()
